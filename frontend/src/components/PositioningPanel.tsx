@@ -10,6 +10,7 @@ interface PositioningPanelProps {
 const SIMULATED_NMEA_SAMPLE =
   "$GIGGA,061530.00,1304.9620,N,08016.2420,E,1,08,1.1,14.2,M,-84.0,M,,*6A\n" +
   "$GIRMC,061530.00,A,1304.9620,N,08016.2420,E,0.2,45.0,011226,,,A*73\n" +
+  "$GIGSA,A,3,02,03,06,07,,,,,,,,,1.8,1.1,1.4,6*3D\n" +
   "$GIGSV,1,1,04,02,48,140,42,03,62,215,44,06,35,085,39,07,71,310,45*6D";
 
 export function PositioningPanel({

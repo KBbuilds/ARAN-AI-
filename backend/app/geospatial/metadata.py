@@ -9,6 +9,11 @@ from typing import Any
 
 from PIL import ExifTags, Image
 
+from backend.app.geospatial.nmea import (
+    MIN_NAVIC_FIX_SATS,
+    MIN_NAVIC_SNR_DBHZ,
+    normalize_navic_svid,
+)
 from backend.app.geospatial.projection import is_valid_wgs84, project_to_utm44n
 from backend.app.schemas import PositioningTier
 
@@ -216,6 +221,8 @@ def evaluate_uav_metadata(
     reported_accuracy_m: float | None = None,
     constellation_claim: str | None = None,
     navic_svids_in_fix: list[str] | None = None,
+    fix_mode: str | None = None,
+    avg_snr_dbhz: float | None = None,
     srt_text: str | None = None,
     is_simulated: bool = False,
 ) -> MetadataPositionResult:
@@ -272,7 +279,22 @@ def evaluate_uav_metadata(
 
     proj = project_to_utm44n(latitude, longitude)
     claim_upper = (constellation_claim or "").strip().upper()
-    has_navic_proof = bool(navic_svids_in_fix) and claim_upper in ("NAVIC", "IRNSS", "NAVIC+GPS")
+    valid_navic_svids = sorted(
+        {
+            norm
+            for sv in (navic_svids_in_fix or [])
+            if (norm := normalize_navic_svid(sv)) is not None
+        }
+    )
+    fix_mode_upper = (fix_mode or "").strip().upper()
+    valid_fix_mode = fix_mode_upper in ("2D", "3D", "DGPS", "RTK")
+    valid_signal = avg_snr_dbhz is not None and avg_snr_dbhz >= MIN_NAVIC_SNR_DBHZ
+    has_navic_proof = (
+        claim_upper in ("NAVIC", "IRNSS")
+        and len(valid_navic_svids) >= MIN_NAVIC_FIX_SATS
+        and valid_fix_mode
+        and valid_signal
+    )
 
     if is_simulated:
         tier = PositioningTier.SIMULATED
@@ -280,32 +302,32 @@ def evaluate_uav_metadata(
         navic_verified = False
         constellations = [constellation_claim or "Simulated UAV GNSS"]
         reason = "UAV telemetry explicitly marked SIMULATED."
-    elif has_navic_proof and claim_upper in ("NAVIC", "IRNSS"):
+    elif has_navic_proof:
         tier = PositioningTier.VERIFIED_NAVIC
         val_status = "verified"
         navic_verified = True
         constellations = ["NavIC/IRNSS"]
         reason = (
-            f"UAV telemetry includes explicit NavIC/IRNSS active fix SVIDs "
-            f"({', '.join(navic_svids_in_fix or [])})."
+            f"UAV telemetry includes {fix_mode_upper} fix, avg SNR {avg_snr_dbhz} dB-Hz, "
+            f"and {len(valid_navic_svids)} valid NavIC/IRNSS SVIDs ({', '.join(valid_navic_svids)})."
         )
-    elif claim_upper in ("MULTI_GNSS", "GNSS", "NAVIC+GPS", "GPS", "GPS+GLONASS"):
+    elif claim_upper in ("MULTI_GNSS", "GNSS", "NAVIC+GPS", "GPS+GLONASS"):
         tier = PositioningTier.MULTI_CONSTELLATION_GNSS
         val_status = "multi_gnss"
         navic_verified = False
         constellations = [constellation_claim or "Multi-Constellation GNSS"]
         reason = (
-            "UAV telemetry indicates multi-constellation/standard GNSS without standalone "
+            "UAV telemetry indicates multi-constellation GNSS without standalone "
             "verified NavIC proof."
         )
     else:
-        tier = PositioningTier.UNVERIFIED_TELEMETRY
-        val_status = "unverified"
+        tier = PositioningTier.UNVERIFIED_GNSS
+        val_status = "unverified_gnss"
         navic_verified = False
         constellations = [constellation_claim or "Unspecified"]
         reason = (
-            "Coordinates projected to UTM 44N, but constellation proof is absent; "
-            "NavIC verification is never inferred from coordinates alone."
+            "Downgraded to UNVERIFIED_GNSS: coordinates or constellation claim lack "
+            "sufficient NavIC SVID (>=4), fix-mode (2D/3D), and signal SNR proof."
         )
 
     return MetadataPositionResult(

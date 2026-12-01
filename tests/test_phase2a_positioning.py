@@ -70,6 +70,7 @@ class TestPhase2APositioning(unittest.TestCase):
             [
                 _nmea_with_checksum("GIGGA,061530.00,1304.9620,N,08016.2420,E,1,08,1.1,14.2,M,-84.0,M,,"),
                 _nmea_with_checksum("GIRMC,061530.00,A,1304.9620,N,08016.2420,E,0.2,45.0,011226,,,A"),
+                _nmea_with_checksum("GIGSA,A,3,02,03,06,07,,,,,,,,,1.8,1.1,1.4,6"),
                 _nmea_with_checksum("GIGSV,1,1,04,02,48,140,42,03,62,215,44,06,35,085,39,07,71,310,45"),
             ]
         )
@@ -86,6 +87,57 @@ class TestPhase2APositioning(unittest.TestCase):
         self.assertTrue(1_440_000 < res.utm_northing_m < 1_450_000)
         self.assertEqual(res.gsv_navic_satellites, 4)
         self.assertEqual(res.invalid_line_count, 0)
+
+    def test_gi_talker_alone_downgrades_to_unverified_gnss(self) -> None:
+        # $GI talker ID alone without GSA active PRNs and GSV SNR tracking must downgrade
+        bare_gi = "\n".join(
+            [
+                _nmea_with_checksum("GIGGA,061530.00,1304.9620,N,08016.2420,E,1,08,1.1,14.2,M,-84.0,M,,"),
+                _nmea_with_checksum("GIRMC,061530.00,A,1304.9620,N,08016.2420,E,0.2,45.0,011226,,,A"),
+            ]
+        )
+        res = parse_nmea_log(bare_gi, is_simulated=False)
+        self.assertEqual(res.validation_status, "unverified_gnss")
+        self.assertEqual(res.positioning_tier, PositioningTier.UNVERIFIED_GNSS)
+        self.assertFalse(res.navic_verified)
+        self.assertEqual(res.utm_crs, "EPSG:32644")
+
+    def test_incomplete_signal_or_system_evidence_downgrades_to_unverified_gnss(self) -> None:
+        # 1) Zero/missing SNR in GIGSV
+        weak_snr = "\n".join(
+            [
+                _nmea_with_checksum("GIGGA,061530.00,1304.9620,N,08016.2420,E,1,08,1.1,14.2,M,-84.0,M,,"),
+                _nmea_with_checksum("GIGSA,A,3,02,03,06,07,,,,,,,,,1.8,1.1,1.4,6"),
+                _nmea_with_checksum("GIGSV,1,1,04,02,48,140,00,03,62,215,00,06,35,085,,07,71,310,05"),
+            ]
+        )
+        res_weak = parse_nmea_log(weak_snr, is_simulated=False)
+        self.assertEqual(res_weak.positioning_tier, PositioningTier.UNVERIFIED_GNSS)
+        self.assertFalse(res_weak.navic_verified)
+
+        # 2) Conflicting GSA system_id (1 = GPS instead of 6 = NavIC)
+        wrong_sys_id = "\n".join(
+            [
+                _nmea_with_checksum("GIGGA,061530.00,1304.9620,N,08016.2420,E,1,08,1.1,14.2,M,-84.0,M,,"),
+                _nmea_with_checksum("GIGSA,A,3,02,03,06,07,,,,,,,,,1.8,1.1,1.4,1"),
+                _nmea_with_checksum("GIGSV,1,1,04,02,48,140,42,03,62,215,44,06,35,085,39,07,71,310,45"),
+            ]
+        )
+        res_sys = parse_nmea_log(wrong_sys_id, is_simulated=False)
+        self.assertEqual(res_sys.positioning_tier, PositioningTier.UNVERIFIED_GNSS)
+        self.assertFalse(res_sys.navic_verified)
+
+        # 3) Non-NavIC PRNs (e.g. 25, 29, 30, 31) under GI talker or GSA/GSV mismatch
+        bad_svids = "\n".join(
+            [
+                _nmea_with_checksum("GIGGA,061530.00,1304.9620,N,08016.2420,E,1,08,1.1,14.2,M,-84.0,M,,"),
+                _nmea_with_checksum("GIGSA,A,3,25,29,30,31,,,,,,,,,1.8,1.1,1.4,6"),
+                _nmea_with_checksum("GIGSV,1,1,04,02,48,140,42,03,62,215,44,06,35,085,39,07,71,310,45"),
+            ]
+        )
+        res_svid = parse_nmea_log(bad_svids, is_simulated=False)
+        self.assertEqual(res_svid.positioning_tier, PositioningTier.UNVERIFIED_GNSS)
+        self.assertFalse(res_svid.navic_verified)
 
     def test_multi_constellation_gn_with_gigsv_never_overclaims_verified_navic(self) -> None:
         # $GNGGA fix + $GIGSV satellites in view must stay MULTI_CONSTELLATION_GNSS
@@ -140,18 +192,31 @@ class TestPhase2APositioning(unittest.TestCase):
         self.assertEqual(res.reported_accuracy_m, 18.5)
 
     def test_uav_telemetry_provenance_rules(self) -> None:
-        # Coordinates alone must NEVER claim NavIC
+        # Coordinates alone must NEVER claim NavIC -> UNVERIFIED_GNSS
         coords_only = evaluate_uav_metadata(13.0125, 80.2465, altitude_m=85.0)
-        self.assertEqual(coords_only.positioning_tier, PositioningTier.UNVERIFIED_TELEMETRY)
+        self.assertEqual(coords_only.positioning_tier, PositioningTier.UNVERIFIED_GNSS)
         self.assertFalse(coords_only.navic_verified)
 
-        # Explicit NavIC SVIDs + IRNSS claim -> VERIFIED_NAVIC
+        # Bare IRNSS claim without fix-mode + signal SNR proof must downgrade
+        bare_claim = evaluate_uav_metadata(
+            13.0125,
+            80.2465,
+            altitude_m=85.0,
+            constellation_claim="IRNSS",
+            navic_svids_in_fix=["I02", "I03", "I06", "I07"],
+        )
+        self.assertEqual(bare_claim.positioning_tier, PositioningTier.UNVERIFIED_GNSS)
+        self.assertFalse(bare_claim.navic_verified)
+
+        # Explicit NavIC SVIDs + IRNSS claim + 3D fix + positive SNR -> VERIFIED_NAVIC
         navic_uav = evaluate_uav_metadata(
             13.0125,
             80.2465,
             altitude_m=85.0,
             constellation_claim="IRNSS",
             navic_svids_in_fix=["I02", "I03", "I06", "I07"],
+            fix_mode="3D",
+            avg_snr_dbhz=41.5,
             reported_accuracy_m=3.8,
         )
         self.assertEqual(navic_uav.positioning_tier, PositioningTier.VERIFIED_NAVIC)

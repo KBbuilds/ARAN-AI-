@@ -35,12 +35,13 @@ class DataSourceType(str, Enum):
 
 
 class PositioningTier(str, Enum):
-    """Four-tier NavIC and GNSS verification hierarchy."""
+    """NavIC and GNSS verification provenance hierarchy."""
 
     VERIFIED_NAVIC = "VERIFIED_NAVIC"
     MULTI_CONSTELLATION_GNSS = "MULTI_CONSTELLATION_GNSS"
     BROWSER_FUSED_LOCATION = "BROWSER_FUSED_LOCATION"
     SIMULATED = "SIMULATED"
+    UNVERIFIED_GNSS = "UNVERIFIED_GNSS"
     UNVERIFIED_TELEMETRY = "UNVERIFIED_TELEMETRY"
 
 
@@ -187,6 +188,8 @@ class UavTelemetryRequest(BaseModel):
     reported_accuracy_m: float | None = None
     constellation_claim: str | None = None
     navic_svids_in_fix: list[str] = Field(default_factory=list)
+    fix_mode: str | None = None
+    avg_snr_dbhz: float | None = None
     srt_text: str | None = Field(default=None, max_length=50_000)
     operating_mode: OperatingMode = OperatingMode.SIMULATION
     is_simulated: bool = False

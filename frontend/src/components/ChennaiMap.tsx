@@ -25,6 +25,7 @@ const POS_TIER_STYLE: Record<
   MULTI_CONSTELLATION_GNSS: { color: "#0284c7", fillColor: "#38bdf8" },
   BROWSER_FUSED_LOCATION: { color: "#64748b", fillColor: "#94a3b8" },
   SIMULATED: { color: "#d97706", fillColor: "#fbbf24" },
+  UNVERIFIED_GNSS: { color: "#ea580c", fillColor: "#fb923c" },
   UNVERIFIED_TELEMETRY: { color: "#991b1b", fillColor: "#f87171" },
 };
 

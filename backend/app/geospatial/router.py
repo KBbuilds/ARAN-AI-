@@ -160,6 +160,8 @@ def create_positioning_router(db_store: DatabaseStore) -> APIRouter:
             reported_accuracy_m=payload.reported_accuracy_m,
             constellation_claim=payload.constellation_claim,
             navic_svids_in_fix=payload.navic_svids_in_fix,
+            fix_mode=payload.fix_mode,
+            avg_snr_dbhz=payload.avg_snr_dbhz,
             srt_text=payload.srt_text,
             is_simulated=effective_sim,
         )

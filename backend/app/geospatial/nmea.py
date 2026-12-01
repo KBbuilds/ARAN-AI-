@@ -1,4 +1,4 @@
-"""Strict NMEA-0183 GNSS parser (GGA, RMC, GSV) with 4-tier NavIC provenance."""
+"""Strict NMEA-0183 GNSS parser (GGA, RMC, GSA, GSV) with audited NavIC provenance."""
 
 from __future__ import annotations
 
@@ -8,6 +8,10 @@ from typing import Any
 
 from backend.app.geospatial.projection import is_valid_wgs84, project_to_utm44n
 from backend.app.schemas import PositioningTier
+
+MIN_NAVIC_FIX_SATS = 4
+MIN_NAVIC_SNR_DBHZ = 10
+NAVIC_SYSTEM_ID = "6"  # NMEA 4.11 System ID 6 = NavIC / IRNSS
 
 TALKER_CONSTELLATION_MAP: dict[str, str] = {
     "GI": "NavIC/IRNSS",
@@ -42,7 +46,7 @@ class ParsedSentence:
     talker_id: str | None
     sentence_type: str | None
     checksum_valid: bool
-    status: str  # "valid_fix", "valid_gsv", "no_fix", "invalid", "unsupported"
+    status: str  # "valid_fix", "valid_gsa", "valid_gsv", "no_fix", "invalid", "unsupported"
     reason: str
     latitude: float | None = None
     longitude: float | None = None
@@ -51,7 +55,25 @@ class ParsedSentence:
     fix_quality: int | None = None
     satellites_used: int | None = None
     timestamp_utc: str | None = None
+    gsa_nav_mode: int | None = None
+    gsa_svids_used: list[str] = field(default_factory=list)
+    gsa_system_id: str | None = None
     satellites_in_view: list[GsvSatelliteInfo] = field(default_factory=list)
+
+
+def normalize_navic_svid(raw_svid: str) -> str | None:
+    """Normalize valid NavIC/IRNSS SVIDs (1-14, I01-I14, 401-414, 901-914)."""
+    cleaned = raw_svid.strip().upper()
+    if cleaned.startswith("I"):
+        cleaned = cleaned[1:]
+    if not cleaned.isdigit():
+        return None
+    num = int(cleaned)
+    if 1 <= num <= 14:
+        return f"{num:02d}"
+    if 401 <= num <= 414 or 901 <= num <= 914:
+        return str(num)
+    return None
 
 
 @dataclass
@@ -308,6 +330,45 @@ def parse_nmea_sentence(line: str, line_number: int) -> ParsedSentence:
             timestamp_utc=ts,
         )
 
+    if sentence_type == "GSA":
+        if len(fields) < 18:
+            return ParsedSentence(
+                line_number=line_number,
+                raw=line.strip(),
+                talker_id=talker_id,
+                sentence_type=sentence_type,
+                checksum_valid=True,
+                status="invalid",
+                reason="Incomplete GSA sentence (fewer than 18 fields).",
+            )
+        nav_mode = _safe_int(fields[2])
+        if nav_mode not in (2, 3):
+            return ParsedSentence(
+                line_number=line_number,
+                raw=line.strip(),
+                talker_id=talker_id,
+                sentence_type=sentence_type,
+                checksum_valid=True,
+                status="no_fix",
+                reason=f"GSA navMode is '{fields[2] or 'empty'}' (requires 2D or 3D fix).",
+                gsa_nav_mode=nav_mode,
+            )
+        svids_used = [s.strip() for s in fields[3:15] if s.strip()]
+        sys_id = fields[18].strip() if len(fields) > 18 and fields[18].strip() else None
+        return ParsedSentence(
+            line_number=line_number,
+            raw=line.strip(),
+            talker_id=talker_id,
+            sentence_type=sentence_type,
+            checksum_valid=True,
+            status="valid_gsa",
+            reason=f"Valid GSA ({nav_mode}D fix, {len(svids_used)} active SVIDs).",
+            hdop=_safe_float(fields[16]),
+            gsa_nav_mode=nav_mode,
+            gsa_svids_used=svids_used,
+            gsa_system_id=sys_id,
+        )
+
     if sentence_type == "GSV":
         if len(fields) < 4:
             return ParsedSentence(
@@ -354,7 +415,7 @@ def parse_nmea_sentence(line: str, line_number: int) -> ParsedSentence:
         sentence_type=sentence_type,
         checksum_valid=True,
         status="unsupported",
-        reason=f"Sentence type '{sentence_type}' is not in GGA/RMC/GSV scope.",
+        reason=f"Sentence type '{sentence_type}' is not in GGA/RMC/GSA/GSV scope.",
     )
 
 
@@ -394,11 +455,13 @@ def parse_nmea_log(raw_text: str, is_simulated: bool = False) -> NmeaEvaluationR
     ]
 
     valid_fixes = [s for s in parsed if s.status == "valid_fix"]
+    valid_gsas = [s for s in parsed if s.status == "valid_gsa"]
     valid_gsvs = [s for s in parsed if s.status == "valid_gsv"]
     invalid_lines = [s for s in parsed if s.status in ("invalid", "no_fix")]
 
     constellations: set[str] = set()
-    gsv_navic_svids: set[str] = set()
+    gsv_navic_tracked: set[str] = set()
+    gsv_navic_all: set[str] = set()
     for s in parsed:
         if s.checksum_valid and s.talker_id:
             constellations.add(
@@ -406,7 +469,11 @@ def parse_nmea_log(raw_text: str, is_simulated: bool = False) -> NmeaEvaluationR
             )
         for sat in s.satellites_in_view:
             if sat.talker_id == "GI":
-                gsv_navic_svids.add(sat.svid)
+                norm = normalize_navic_svid(sat.svid)
+                if norm is not None:
+                    gsv_navic_all.add(norm)
+                    if sat.snr_dbhz is not None and sat.snr_dbhz >= MIN_NAVIC_SNR_DBHZ:
+                        gsv_navic_tracked.add(norm)
 
     sentence_summaries = [
         {
@@ -446,25 +513,33 @@ def parse_nmea_log(raw_text: str, is_simulated: bool = False) -> NmeaEvaluationR
             valid_fix_count=0,
             valid_gsv_count=len(valid_gsvs),
             invalid_line_count=len(invalid_lines),
-            gsv_navic_satellites=len(gsv_navic_svids),
+            gsv_navic_satellites=len(gsv_navic_tracked),
             sentences=sentence_summaries,
         )
 
-    # Prefer verified GI (NavIC) fix if present, otherwise most recent valid fix
+    # Evaluate strict NavIC evidence across fix validity, GSA active PRNs/SystemID, and GSV SNR
     gi_fixes = [s for s in valid_fixes if s.talker_id == "GI"]
     chosen = gi_fixes[-1] if gi_fixes else valid_fixes[-1]
 
-    # Merge timestamp/altitude/hdop from complementary GGA/RMC fixes if absent on chosen
+    # Merge timestamp/altitude/hdop from complementary GGA/RMC/GSA lines if absent on chosen
     hdop = chosen.hdop
     alt = chosen.altitude_m
     ts = chosen.timestamp_utc
+    sats_used = chosen.satellites_used
     for fix in reversed(valid_fixes):
         if hdop is None and fix.hdop is not None:
             hdop = fix.hdop
         if alt is None and fix.altitude_m is not None:
             alt = fix.altitude_m
+        if sats_used is None and fix.satellites_used is not None:
+            sats_used = fix.satellites_used
         if ts is None or (ts.startswith("T") and fix.timestamp_utc and not fix.timestamp_utc.startswith("T")):
             ts = fix.timestamp_utc
+    if hdop is None:
+        for gsa in reversed(valid_gsas):
+            if gsa.hdop is not None:
+                hdop = gsa.hdop
+                break
 
     assert chosen.latitude is not None and chosen.longitude is not None
     proj = project_to_utm44n(chosen.latitude, chosen.longitude)
@@ -477,6 +552,57 @@ def parse_nmea_log(raw_text: str, is_simulated: bool = False) -> NmeaEvaluationR
         else "No HDOP/accuracy metric reported in NMEA sentences."
     )
 
+    # Gather NavIC GSA active solution evidence
+    gsa_navic_active: set[str] = set()
+    gsa_system_conflict = False
+    for gsa in valid_gsas:
+        if gsa.talker_id == "GI":
+            if gsa.gsa_system_id is not None and gsa.gsa_system_id != NAVIC_SYSTEM_ID:
+                gsa_system_conflict = True
+                continue
+        elif gsa.talker_id == "GN" and gsa.gsa_system_id == NAVIC_SYSTEM_ID:
+            pass
+        else:
+            continue
+        for raw_sv in gsa.gsa_svids_used:
+            norm = normalize_navic_svid(raw_sv)
+            if norm is not None:
+                gsa_navic_active.add(norm)
+
+    # Verify GGA/RMC consistency if multiple fixes exist
+    coords_consistent = all(
+        abs((f.latitude or 0.0) - chosen.latitude) < 0.01
+        and abs((f.longitude or 0.0) - chosen.longitude) < 0.01
+        for f in valid_fixes
+    )
+    fix_sats_ok = sats_used is None or sats_used >= MIN_NAVIC_FIX_SATS
+    corroborated_svids = gsa_navic_active & gsv_navic_tracked
+
+    navic_failures: list[str] = []
+    if not coords_consistent:
+        navic_failures.append("GGA/RMC coordinates diverge beyond consistency threshold")
+    if not fix_sats_ok:
+        navic_failures.append(f"fewer than {MIN_NAVIC_FIX_SATS} satellites reported in fix ({sats_used})")
+    if gsa_system_conflict:
+        navic_failures.append("GSA system_id conflicts with NavIC System ID 6")
+    if len(gsa_navic_active) < MIN_NAVIC_FIX_SATS:
+        navic_failures.append(
+            f"GSA lacks >= {MIN_NAVIC_FIX_SATS} active NavIC PRNs (found {len(gsa_navic_active)})"
+        )
+    if len(gsv_navic_tracked) < MIN_NAVIC_FIX_SATS:
+        navic_failures.append(
+            f"$GIGSV lacks >= {MIN_NAVIC_FIX_SATS} tracked NavIC satellites with SNR >= {MIN_NAVIC_SNR_DBHZ} dB-Hz (found {len(gsv_navic_tracked)})"
+        )
+    if len(corroborated_svids) < MIN_NAVIC_FIX_SATS:
+        navic_failures.append(
+            f"active GSA NavIC PRNs not corroborated by tracked $GIGSV signals (matched {len(corroborated_svids)})"
+        )
+
+    has_navic_fix_context = bool(gi_fixes) or any(
+        gsa.talker_id == "GN" and gsa.gsa_system_id == NAVIC_SYSTEM_ID for gsa in valid_gsas
+    )
+    is_genuinely_verified_navic = has_navic_fix_context and not navic_failures
+
     if is_simulated:
         tier = PositioningTier.SIMULATED
         val_status = "simulated"
@@ -485,30 +611,46 @@ def parse_nmea_log(raw_text: str, is_simulated: bool = False) -> NmeaEvaluationR
             "Explicitly marked as SIMULATED telemetry; synthetic NMEA sentences are never "
             "promoted to VERIFIED_NAVIC."
         )
-    elif gi_fixes:
+    elif is_genuinely_verified_navic:
         tier = PositioningTier.VERIFIED_NAVIC
         val_status = "verified"
         navic_verified = True
         reason = (
-            f"Verified NavIC fix via checksum-valid $GI{chosen.sentence_type} "
-            f"(NavIC GSV satellites observed: {len(gsv_navic_svids)})."
+            f"Verified NavIC fix via checksum-valid ${chosen.talker_id}{chosen.sentence_type}, "
+            f"GSA active NavIC PRNs {sorted(corroborated_svids)}, and tracked $GIGSV signals "
+            f"(SNR >= {MIN_NAVIC_SNR_DBHZ} dB-Hz)."
         )
-    else:
+    elif gi_fixes or has_navic_fix_context:
+        tier = PositioningTier.UNVERIFIED_GNSS
+        val_status = "unverified_gnss"
+        navic_verified = False
+        reason = (
+            "Downgraded to UNVERIFIED_GNSS: $GI talker ID or partial NavIC metadata alone is "
+            f"insufficient ({'; '.join(navic_failures)})."
+        )
+    elif chosen.talker_id == "GN" and (len(constellations) >= 2 or valid_gsas or valid_gsvs):
         tier = PositioningTier.MULTI_CONSTELLATION_GNSS
         val_status = "multi_gnss"
         navic_verified = False
-        if gsv_navic_svids:
+        if gsv_navic_tracked or gsv_navic_all:
             reason = (
                 f"Active fix uses ${chosen.talker_id}{chosen.sentence_type} "
-                f"(non-NavIC-exclusive). Although $GIGSV lists {len(gsv_navic_svids)} "
-                "NavIC satellite(s) in view, a $GN/$GP fix alone does not prove NavIC-only lock."
+                f"(Multi-Constellation GNSS). Although $GIGSV lists {len(gsv_navic_all)} "
+                "NavIC satellite(s) in view, standalone NavIC solution proof is absent."
             )
         else:
             reason = (
                 f"Active fix uses ${chosen.talker_id}{chosen.sentence_type} "
-                f"({TALKER_CONSTELLATION_MAP.get(chosen.talker_id or '', 'GNSS')}); "
-                "no verified NavIC ($GI) fix sentence present."
+                "(Multi-Constellation GNSS); no verified NavIC solution proof present."
             )
+    else:
+        tier = PositioningTier.UNVERIFIED_GNSS
+        val_status = "unverified_gnss"
+        navic_verified = False
+        reason = (
+            f"Downgraded to UNVERIFIED_GNSS: single sentence ${chosen.talker_id}{chosen.sentence_type} "
+            "lacks multi-constellation or NavIC satellite/signal verification."
+        )
 
     return NmeaEvaluationResult(
         validation_status=val_status,
@@ -531,6 +673,6 @@ def parse_nmea_log(raw_text: str, is_simulated: bool = False) -> NmeaEvaluationR
         valid_fix_count=len(valid_fixes),
         valid_gsv_count=len(valid_gsvs),
         invalid_line_count=len(invalid_lines),
-        gsv_navic_satellites=len(gsv_navic_svids),
+        gsv_navic_satellites=len(gsv_navic_tracked) if gsv_navic_tracked else len(gsv_navic_all),
         sentences=sentence_summaries,
     )

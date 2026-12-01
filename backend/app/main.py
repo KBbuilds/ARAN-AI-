@@ -45,7 +45,10 @@ POSITIONING_TIERS_DOC = [
     {
         "tier": "VERIFIED_NAVIC",
         "label": "Verified NavIC",
-        "rule": "Requires valid NMEA checksum and GI Talker ID or Android IRNSS usedInFix proof.",
+        "rule": (
+            "Requires valid NMEA checksum, active fix, GSA NavIC PRNs/System ID 6, "
+            "and tracked GIGSV satellites with positive signal SNR (or equivalent UAV proof)."
+        ),
     },
     {
         "tier": "MULTI_CONSTELLATION_GNSS",
@@ -61,6 +64,11 @@ POSITIONING_TIERS_DOC = [
         "tier": "SIMULATED",
         "label": "Simulated Positioning",
         "rule": "Synthetic coordinates or drill telemetry, always badged SIMULATED.",
+    },
+    {
+        "tier": "UNVERIFIED_GNSS",
+        "label": "Unverified GNSS",
+        "rule": "Coordinates or $GI talker ID without sufficient satellite/signal/fix verification.",
     },
 ]
 

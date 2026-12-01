@@ -98,6 +98,7 @@ export type PositioningTier =
   | "MULTI_CONSTELLATION_GNSS"
   | "BROWSER_FUSED_LOCATION"
   | "SIMULATED"
+  | "UNVERIFIED_GNSS"
   | "UNVERIFIED_TELEMETRY";
 
 export interface PositioningRecordResponse {
