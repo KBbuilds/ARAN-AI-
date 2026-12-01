@@ -1,0 +1,71 @@
+# Python virtual environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Node.js & Frontend build outputs
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Secrets & local environment config (NEVER commit real keys)
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*service-account*.json
+*credentials*.json
+
+# Local runtime storage, SQLite databases & scratch files
+local_storage/
+uploads/
+outputs/
+*.db
+*.sqlite
+*.sqlite3
+
+# Large datasets, satellite imagery, UAV videos & ML model weights
+# (Must stay outside Git to keep repository strictly < 10 MB)
+data/raw/
+data/imagery/
+data/videos/
+models/
+weights/
+*.pt
+*.pth
+*.onnx
+*.safetensors
+*.ckpt
+*.h5
+*.pb
+*.tflite
+*.weights
+*.tif
+*.tiff
+*.geotiff
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.webm
+*.zip
+*.tar
+*.tar.gz
+*.7z
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
