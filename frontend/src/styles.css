@@ -181,6 +181,17 @@ body {
   color: #c7d2fe;
 }
 
+.runtime-warning-bar {
+  padding: 7px 20px;
+  background: rgba(180, 83, 9, 0.2);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+  font-size: 0.78rem;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
 .workspace-grid {
   display: grid;
   grid-template-columns: 390px 1fr;

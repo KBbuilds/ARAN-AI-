@@ -5,7 +5,8 @@ from __future__ import annotations
 import platform
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -23,7 +24,7 @@ from backend.app.schemas import (
     OperatingMode,
     SystemOverviewResponse,
 )
-from backend.app.storage.repository import DatabaseStore
+from backend.app.storage.repository import DatabaseStore, PersistenceNotConfiguredError
 from backend.app.workflows.profiles import list_workflow_profiles
 
 MODE_BANNERS: dict[OperatingMode, tuple[str, str]] = {
@@ -81,21 +82,49 @@ def create_app(store: DatabaseStore | None = None) -> FastAPI:
         version=settings.app_version,
         description="AI-powered Multi-Disaster Intelligence and Emergency Response System",
     )
+    if settings.allowed_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(settings.allowed_origins),
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["Content-Type"],
+        )
 
     @app.get("/api/health", response_model=HealthResponse, tags=["system"])
     def health_check() -> HealthResponse:
         db_ok = db_store.check_health()
         active_mode, _ = db_store.get_active_mode()
+        warnings: list[str] = []
+        if db_store.persistence_mode == "unconfigured_ephemeral_blocked":
+            db_status = "unconfigured"
+            warnings.append(
+                "Persistent PostgreSQL DATABASE_URL is not configured; write persistence is disabled (ephemeral storage is not used)."
+            )
+        elif db_ok:
+            db_status = "connected"
+        else:
+            db_status = "error"
+            warnings.append("Configured database connection failed health check.")
+
+        if settings.is_vercel:
+            warnings.append(
+                "Vercel serverless runtime: in-memory uploads capped at 4 MB; persistent media storage requires external object storage (Phase 2B/Cloud Run)."
+            )
+
         return HealthResponse(
             status="ok" if db_ok else "degraded",
             app_name=settings.app_name,
             version=settings.app_version,
             app_env=settings.app_env,
+            deployment_platform="vercel" if settings.is_vercel else "local",
             storage_backend=settings.storage_backend,
+            persistence_mode=db_store.persistence_mode,
             active_mode=active_mode,
             python_version=platform.python_version(),
             timestamp_utc=datetime.now(timezone.utc).isoformat(),
-            capabilities=CapabilityStatus(database="connected" if db_ok else "error"),
+            warnings=warnings,
+            capabilities=CapabilityStatus(database=db_status),
         )
 
     @app.get("/api/mode", response_model=ModeStateResponse, tags=["mode"])
@@ -112,7 +141,10 @@ def create_app(store: DatabaseStore | None = None) -> FastAPI:
 
     @app.post("/api/mode", response_model=ModeStateResponse, tags=["mode"])
     def set_mode(payload: ModeSwitchRequest) -> ModeStateResponse:
-        updated_at = db_store.set_active_mode(payload.mode, payload.reason)
+        try:
+            updated_at = db_store.set_active_mode(payload.mode, payload.reason)
+        except PersistenceNotConfiguredError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         title, detail = MODE_BANNERS[payload.mode]
         return ModeStateResponse(
             active_mode=payload.mode,

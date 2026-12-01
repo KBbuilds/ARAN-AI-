@@ -49,7 +49,7 @@ class CapabilityStatus(BaseModel):
     """Honest status of each ARAN AI subsystem (no untested claims)."""
 
     backend_api: Literal["operational"] = "operational"
-    database: Literal["connected", "error"]
+    database: Literal["connected", "unconfigured", "error"]
     mode_selector: Literal["operational"] = "operational"
     cv_detection: Literal["pending_phase_2b"] = "pending_phase_2b"
     navic_verifier: Literal["operational"] = "operational"
@@ -65,10 +65,13 @@ class HealthResponse(BaseModel):
     app_name: str
     version: str
     app_env: str
+    deployment_platform: str = "local"
     storage_backend: str
+    persistence_mode: str = "local_sqlite"
     active_mode: OperatingMode
     python_version: str
     timestamp_utc: str
+    warnings: list[str] = Field(default_factory=list)
     capabilities: CapabilityStatus
 
 

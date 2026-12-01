@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChennaiMap } from "./components/ChennaiMap";
 import { PositioningPanel } from "./components/PositioningPanel";
+import { apiUrl } from "./lib/api";
 import type {
   DisasterType,
   HealthResponse,
@@ -38,13 +39,14 @@ export function App() {
   const [disasterFilter, setDisasterFilter] = useState<DisasterType | "all">("all");
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
   const [switchingMode, setSwitchingMode] = useState(false);
+  const [modeError, setModeError] = useState<string | null>(null);
 
   const loadHealthAndOverview = useCallback(async () => {
     try {
       const [healthRes, modeRes, overviewRes] = await Promise.all([
-        fetch("/api/health"),
-        fetch("/api/mode"),
-        fetch("/api/system/overview"),
+        fetch(apiUrl("/api/health")),
+        fetch(apiUrl("/api/mode")),
+        fetch(apiUrl("/api/system/overview")),
       ]);
       if (!healthRes.ok || !modeRes.ok || !overviewRes.ok) {
         throw new Error("Backend API returned an error response.");
@@ -63,8 +65,8 @@ export function App() {
       const params = new URLSearchParams({ mode });
       if (filter !== "all") params.set("disaster", filter);
       const [mapRes, posRes] = await Promise.all([
-        fetch(`/api/map/data?${params.toString()}`),
-        fetch(`/api/positioning/records?mode=${mode}`),
+        fetch(apiUrl(`/api/map/data?${params.toString()}`)),
+        fetch(apiUrl(`/api/positioning/records?mode=${mode}`)),
       ]);
       if (mapRes.ok) {
         const data: ModeDatasetResponse = await mapRes.json();
@@ -90,8 +92,9 @@ export function App() {
 
   const handleModeChange = async (nextMode: OperatingMode) => {
     setSwitchingMode(true);
+    setModeError(null);
     try {
-      const res = await fetch("/api/mode", {
+      const res = await fetch(apiUrl("/api/mode"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -99,11 +102,15 @@ export function App() {
           reason: `Switched via dashboard to ${nextMode}`,
         }),
       });
-      if (res.ok) {
-        const updated: ModeStateResponse = await res.json();
-        setModeState(updated);
-        await loadHealthAndOverview();
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || "Unable to persist mode switch.");
       }
+      const updated: ModeStateResponse = await res.json();
+      setModeState(updated);
+      await loadHealthAndOverview();
+    } catch (err) {
+      setModeError(err instanceof Error ? err.message : "Mode switch failed.");
     } finally {
       setSwitchingMode(false);
     }
@@ -170,6 +177,15 @@ export function App() {
         <strong>{modeState?.banner_title ?? "LOADING MODE..."}</strong>
         <span>{modeState?.banner_detail ?? ""}</span>
       </div>
+
+      {(modeError || (health?.warnings && health.warnings.length > 0)) && (
+        <div className="runtime-warning-bar" role="status">
+          {modeError && <div>{modeError}</div>}
+          {health?.warnings?.map((warn) => (
+            <div key={warn}>{warn}</div>
+          ))}
+        </div>
+      )}
 
       <main className="workspace-grid">
         <aside className="sidebar">

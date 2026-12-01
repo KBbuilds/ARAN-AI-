@@ -1,4 +1,5 @@
 import { useState, type ChangeEvent, type FormEvent } from "react";
+import { apiUrl } from "../lib/api";
 import type { OperatingMode, PositioningRecordResponse } from "../types";
 
 interface PositioningPanelProps {
@@ -36,7 +37,7 @@ export function PositioningPanel({
     setBusy(true);
     setErrorMsg(null);
     try {
-      const res = await fetch("/api/positioning/nmea", {
+      const res = await fetch(apiUrl("/api/positioning/nmea"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -72,7 +73,7 @@ export function PositioningPanel({
       form.append("operating_mode", activeMode);
       form.append("is_simulated", String(effectiveSimulated));
       form.append("label", `EXIF: ${file.name}`);
-      const res = await fetch("/api/positioning/exif", {
+      const res = await fetch(apiUrl("/api/positioning/exif"), {
         method: "POST",
         body: form,
       });
@@ -105,7 +106,7 @@ export function PositioningPanel({
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         try {
-          const res = await fetch("/api/positioning/browser", {
+          const res = await fetch(apiUrl("/api/positioning/browser"), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({

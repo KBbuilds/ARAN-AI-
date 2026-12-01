@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 
+from backend.app.config import settings
 from backend.app.geospatial.metadata import (
     evaluate_browser_location,
     evaluate_uav_metadata,
@@ -17,9 +18,9 @@ from backend.app.schemas import (
     PositioningRecordResponse,
     UavTelemetryRequest,
 )
-from backend.app.storage.repository import DatabaseStore
+from backend.app.storage.repository import DatabaseStore, PersistenceNotConfiguredError
 
-MAX_IMAGE_BYTES = 15 * 1024 * 1024  # 15 MB safety guard for in-memory EXIF inspection
+MAX_IMAGE_BYTES = settings.max_upload_bytes
 MAX_NMEA_BYTES = 1 * 1024 * 1024    # 1 MB safety guard for NMEA text uploads
 
 
@@ -76,8 +77,11 @@ def create_positioning_router(db_store: DatabaseStore) -> APIRouter:
             },
         )
         if payload.persist:
-            saved = db_store.save_positioning_record(record)
-            return saved.model_copy(update={"nmea_details": record.nmea_details})
+            try:
+                saved = db_store.save_positioning_record(record)
+                return saved.model_copy(update={"nmea_details": record.nmea_details})
+            except PersistenceNotConfiguredError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
         return record
 
     @router.post("/nmea-file", response_model=PositioningRecordResponse)
@@ -144,7 +148,10 @@ def create_positioning_router(db_store: DatabaseStore) -> APIRouter:
             ),
         )
         if payload.persist:
-            return db_store.save_positioning_record(record)
+            try:
+                return db_store.save_positioning_record(record)
+            except PersistenceNotConfiguredError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
         return record
 
     @router.post("/uav", response_model=PositioningRecordResponse)
@@ -192,7 +199,10 @@ def create_positioning_router(db_store: DatabaseStore) -> APIRouter:
             ),
         )
         if payload.persist:
-            return db_store.save_positioning_record(record)
+            try:
+                return db_store.save_positioning_record(record)
+            except PersistenceNotConfiguredError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
         return record
 
     @router.post("/exif", response_model=PositioningRecordResponse)
@@ -205,7 +215,11 @@ def create_positioning_router(db_store: DatabaseStore) -> APIRouter:
         effective_sim = _enforce_mode_truthfulness(operating_mode, is_simulated)
         img_bytes = await file.read(MAX_IMAGE_BYTES + 1)
         if len(img_bytes) > MAX_IMAGE_BYTES:
-            raise HTTPException(status_code=413, detail="Image exceeds 15 MB EXIF limit.")
+            max_mb = round(MAX_IMAGE_BYTES / (1024 * 1024), 1)
+            raise HTTPException(
+                status_code=413,
+                detail=f"Image exceeds {max_mb} MB in-memory EXIF inspection limit.",
+            )
 
         filename = file.filename or "uploaded_image"
         res = extract_image_exif_position(img_bytes, filename=filename, is_simulated=effective_sim)
@@ -235,7 +249,10 @@ def create_positioning_router(db_store: DatabaseStore) -> APIRouter:
                 else "EXIF metadata did not include horizontal accuracy."
             ),
         )
-        return db_store.save_positioning_record(record)
+        try:
+            return db_store.save_positioning_record(record)
+        except PersistenceNotConfiguredError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     @router.get("/records", response_model=list[PositioningRecordResponse])
     def list_records(

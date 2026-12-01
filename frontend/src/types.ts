@@ -12,13 +12,16 @@ export interface HealthResponse {
   app_name: string;
   version: string;
   app_env: string;
+  deployment_platform?: string;
   storage_backend: string;
+  persistence_mode?: string;
   active_mode: OperatingMode;
   python_version: string;
   timestamp_utc: string;
+  warnings?: string[];
   capabilities: {
     backend_api: string;
-    database: string;
+    database: "connected" | "unconfigured" | "error" | string;
     mode_selector: string;
     cv_detection: string;
     navic_verifier: string;
